@@ -1,37 +1,36 @@
-# Site Size
+# Site Size — Resource Timing experiment
 
-Chrome extension (Manifest V3) for measuring downloaded response data independently in each browser tab.
+Experimental Manifest V3 build that measures resource transfer sizes through the browser's Resource Timing API. This branch is separate from `main` and does not use `chrome.debugger`.
 
 ## Install
 
 1. Open `chrome://extensions`.
 2. Enable **Developer mode**.
 3. Select **Load unpacked**.
-4. Choose the repository folder containing `manifest.json`.
+4. Choose this branch's repository folder containing `manifest.json`.
 
-## Current prototype
+## Measurement method
 
-- Separate counter for every tab.
-- The toolbar badge follows the active tab.
-- A top-level page navigation resets only that tab's counter.
-- Cross-origin page resources are counted when they are visible to the tab's Chrome DevTools Protocol Network domain.
-- Session totals are stored in `chrome.storage.session`, so they can survive a Manifest V3 service-worker restart during the same browser session.
-- Requests reported through `Network.requestServedFromCache` are excluded.
+- A content script observes Resource Timing entries in every accessible HTTP/HTTPS frame.
+- For each resource, the extension adds `PerformanceResourceTiming.transferSize`.
+- Counters are independent per tab; switching tabs updates the toolbar badge.
+- A top-level navigation resets only that tab.
+- The On/Off popup and session counter persistence are retained.
+- Existing tabs are injected when the service worker initializes or when On is selected.
 
-## Measurement notes
+## Important accuracy limitations
 
-The extension uses Chrome DevTools Protocol's `Network.loadingFinished.encodedDataLength`. This is a useful encoded-response-size metric, but it is not an exact measurement of bytes consumed at the network interface. It does not include all DNS, TLS, TCP/IP, retransmission, and other transport overhead.
+`transferSize` is the response size as exposed by Resource Timing (response headers plus the encoded response body). It is not a measurement of all bytes used at the network interface and excludes DNS/TLS/TCP/IP overhead.
 
-Chrome may display a debugging notification while the extension is attached to a tab. Restricted Chrome pages cannot be measured, and attachment can fail when another debugger (including DevTools) already owns the tab.
+Cross-origin resources are often reported with `transferSize = 0` unless the resource response grants timing access with the `Timing-Allow-Origin` header. Cached resources can also report zero. Resources loaded by workers, browser internals, and some service-worker or opaque responses may not be fully represented. As a result, this build can substantially undercount on sites with many cross-origin resources.
 
-This initial implementation is not yet a definitive internet-usage meter. Initial navigation requests may begin before the debugger has attached. Redirects, service-worker-controlled responses, out-of-process frames/workers, cache edge cases, and debugger reattachment require additional validation.
+The extension intentionally does not use `chrome.debugger`, so Chrome's debugging banner should not appear.
 
-## Initial test checklist
+## Comparison checklist
 
-- [ ] Load the unpacked extension.
-- [ ] Open two HTTP/HTTPS sites in separate tabs and confirm independent totals.
-- [ ] Switch tabs and confirm the badge follows the active tab.
-- [ ] Reload one tab and confirm only that tab resets.
-- [ ] Compare the result with Chrome DevTools Network.
-- [ ] Test cached reloads and pages with cross-origin resources.
-- [ ] Test behavior while DevTools is open.
+- [ ] Compare the badge with DevTools Network's **Transferred** column.
+- [ ] Test a same-origin-heavy site.
+- [ ] Test a site with many cross-origin images, scripts, fonts, and APIs.
+- [ ] Compare first load with reload/cache.
+- [ ] Scroll pages that lazy-load images and content.
+- [ ] Confirm two tabs keep separate totals and reload resets only one tab.
