@@ -3,7 +3,7 @@ const STORAGE_KEY = "siteSizeTabStats";
 
 const tabStats = new Map();
 const attachedTabs = new Set();
-const cachedRequestIdsByTab = new Map();
+const requestDataByTab = new Map();
 
 let activeTabId = null;
 let initialization = Promise.resolve();
@@ -28,9 +28,7 @@ function formatBadge(bytes) {
 
 async function saveSessionStats() {
   const serialized = {};
-  for (const [tabId, state] of tabStats) {
-    serialized[String(tabId)] = state;
-  }
+  for (const [tabId, state] of tabStats) serialized[String(tabId)] = state;
 
   try {
     await chrome.storage.session.set({ [STORAGE_KEY]: serialized });
@@ -42,17 +40,12 @@ async function saveSessionStats() {
 async function restoreSessionStats() {
   try {
     const stored = await chrome.storage.session.get(STORAGE_KEY);
-    const saved = stored[STORAGE_KEY] || {};
-
-    for (const [tabId, state] of Object.entries(saved)) {
-      tabStats.set(
-        Number(tabId),
-        createTabState(
-          state.url || "",
-          Number(state.bytes) || 0,
-          Number(state.startedAt) || Date.now()
-        )
-      );
+    for (const [tabId, state] of Object.entries(stored[STORAGE_KEY] || {})) {
+      tabStats.set(Number(tabId), createTabState(
+        state.url || "",
+        Number(state.bytes) || 0,
+        Number(state.startedAt) || Date.now()
+      ));
     }
   } catch (error) {
     console.warn("Site Size: session counter restore failed.", error);
@@ -63,18 +56,10 @@ async function updateTabBadge(tabId) {
   const state = tabStats.get(tabId);
   if (!state) return;
 
-  const text = formatBadge(state.bytes);
-
   try {
-    await chrome.action.setBadgeBackgroundColor({
-      tabId,
-      color: "#287A45"
-    });
-    await chrome.action.setBadgeTextColor({
-      tabId,
-      color: "#FFFFFF"
-    });
-    await chrome.action.setBadgeText({ tabId, text });
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: "#287A45" });
+    await chrome.action.setBadgeTextColor({ tabId, color: "#FFFFFF" });
+    await chrome.action.setBadgeText({ tabId, text: formatBadge(state.bytes) });
     await chrome.action.setTitle({
       tabId,
       title: `Site Size\nDownloaded: ${formatBytes(state.bytes)}\n${state.url}`
@@ -93,7 +78,7 @@ async function clearTabBadge(tabId) {
 
 function resetTabCounter(tabId, url = "") {
   tabStats.set(tabId, createTabState(url));
-  cachedRequestIdsByTab.set(tabId, new Set());
+  requestDataByTab.set(tabId, new Map());
   void saveSessionStats();
   void updateTabBadge(tabId);
 }
@@ -104,14 +89,15 @@ async function attachDebugger(tabId) {
   try {
     await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
     attachedTabs.add(tabId);
-    cachedRequestIdsByTab.set(tabId, new Set());
+    requestDataByTab.set(tabId, new Map());
 
-    await chrome.debugger.sendCommand({ tabId }, "Network.enable");
-    console.info(`Site Size: Network monitoring enabled for tab ${tabId}.`);
+    await chrome.debugger.sendCommand({ tabId }, "Network.enable", {
+      maxTotalBufferSize: 10000000,
+      maxResourceBufferSize: 1000000
+    });
+    console.info(`Site Size: Network domain enabled for tab ${tabId}.`);
   } catch (error) {
-    console.warn(
-      `Site Size: could not initialize monitoring for tab ${tabId}: ${error.message}`
-    );
+    console.warn(`Site Size: debugger setup failed for tab ${tabId}:`, error);
   }
 }
 
@@ -121,34 +107,27 @@ async function detachDebugger(tabId) {
       await chrome.debugger.detach({ tabId });
     } catch {}
   }
-
   attachedTabs.delete(tabId);
-  cachedRequestIdsByTab.delete(tabId);
+  requestDataByTab.delete(tabId);
 }
 
 async function initializeExistingTabs() {
   const tabs = await chrome.tabs.query({});
-
   for (const tab of tabs) {
     if (tab.id == null) continue;
 
-    if (!tabStats.has(tab.id)) {
-      tabStats.set(tab.id, createTabState(tab.url || ""));
-    } else if (tab.url) {
-      tabStats.get(tab.id).url = tab.url;
-    }
+    if (!tabStats.has(tab.id)) tabStats.set(tab.id, createTabState(tab.url || ""));
+    else if (tab.url) tabStats.get(tab.id).url = tab.url;
 
     if (tab.active) activeTabId = tab.id;
 
     if (tab.url && /^https?:\/\//i.test(tab.url)) {
-      // Show a visible zero counter before attempting debugger attachment.
       await updateTabBadge(tab.id);
       await attachDebugger(tab.id);
     } else {
       await clearTabBadge(tab.id);
     }
   }
-
   await saveSessionStats();
 }
 
@@ -156,9 +135,8 @@ chrome.action.setBadgeBackgroundColor({ color: "#287A45" });
 chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
 chrome.action.setBadgeText({ text: "0B" });
 
-chrome.tabs.onCreated.addListener((tab) => {
-  if (tab.id == null) return;
-  resetTabCounter(tab.id, tab.pendingUrl || tab.url || "");
+chrome.tabs.onCreated.addListener(tab => {
+  if (tab.id != null) resetTabCounter(tab.id, tab.pendingUrl || tab.url || "");
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
@@ -181,7 +159,6 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     const state = tabStats.get(tabId) || createTabState(tab.url || "");
     state.url = tab.url || state.url;
     tabStats.set(tabId, state);
-
     await updateTabBadge(tabId);
     await attachDebugger(tabId);
     void saveSessionStats();
@@ -191,91 +168,104 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   await initialization;
   activeTabId = tabId;
-
-  if (tabStats.has(tabId)) {
-    await updateTabBadge(tabId);
-  } else {
-    await clearTabBadge(tabId);
-  }
-
+  if (tabStats.has(tabId)) await updateTabBadge(tabId);
+  else await clearTabBadge(tabId);
   await attachDebugger(tabId);
 });
 
-chrome.tabs.onRemoved.addListener(async (tabId) => {
+chrome.tabs.onRemoved.addListener(async tabId => {
   await initialization;
-
   tabStats.delete(tabId);
   await detachDebugger(tabId);
   await saveSessionStats();
-
   if (activeTabId === tabId) activeTabId = null;
 });
 
+function getRequestMap(tabId) {
+  if (!requestDataByTab.has(tabId)) requestDataByTab.set(tabId, new Map());
+  return requestDataByTab.get(tabId);
+}
+
+function addTransferredBytes(tabId, bytes) {
+  const state = tabStats.get(tabId);
+  if (!state || !Number.isFinite(bytes) || bytes <= 0) return;
+  state.bytes += bytes;
+  void saveSessionStats();
+  void updateTabBadge(tabId);
+}
+
 chrome.debugger.onEvent.addListener((source, method, params) => {
   const tabId = source.tabId;
-  if (tabId == null) return;
+  if (tabId == null || !tabStats.has(tabId)) return;
 
-  const state = tabStats.get(tabId);
-  if (!state) return;
+  const requests = getRequestMap(tabId);
+  const requestId = params.requestId;
+
+  if (method === "Network.requestWillBeSent") {
+    // A redirect response is delivered as part of the next requestWillBeSent.
+    if (params.redirectResponse) {
+      const previous = requests.get(requestId);
+      const redirectBytes = Number(params.redirectResponse.encodedDataLength) || 0;
+      if (!previous?.fromCache) addTransferredBytes(tabId, redirectBytes);
+    }
+    if (!requests.has(requestId)) requests.set(requestId, { encodedBytes: 0, fromCache: false });
+    return;
+  }
 
   if (method === "Network.requestServedFromCache") {
-    const cachedIds = cachedRequestIdsByTab.get(tabId) || new Set();
-    cachedIds.add(params.requestId);
-    cachedRequestIdsByTab.set(tabId, cachedIds);
+    const entry = requests.get(requestId) || { encodedBytes: 0, fromCache: false };
+    entry.fromCache = true;
+    requests.set(requestId, entry);
     return;
   }
 
   if (method === "Network.responseReceived") {
     const response = params.response || {};
-    if (response.fromDiskCache || response.fromPrefetchCache) {
-      const cachedIds = cachedRequestIdsByTab.get(tabId) || new Set();
-      cachedIds.add(params.requestId);
-      cachedRequestIdsByTab.set(tabId, cachedIds);
-    }
+    const entry = requests.get(requestId) || { encodedBytes: 0, fromCache: false };
+    if (response.fromDiskCache || response.fromPrefetchCache) entry.fromCache = true;
+    requests.set(requestId, entry);
+    return;
+  }
+
+  if (method === "Network.dataReceived") {
+    const entry = requests.get(requestId) || { encodedBytes: 0, fromCache: false };
+    entry.encodedBytes += Number(params.encodedDataLength) || 0;
+    requests.set(requestId, entry);
     return;
   }
 
   if (method === "Network.loadingFinished") {
-    const cachedIds = cachedRequestIdsByTab.get(tabId) || new Set();
-    const wasCached = cachedIds.has(params.requestId);
-    cachedIds.delete(params.requestId);
-    cachedRequestIdsByTab.set(tabId, cachedIds);
+    const entry = requests.get(requestId) || { encodedBytes: 0, fromCache: false };
+    requests.delete(requestId);
 
-    // Count completed responses even if requestWillBeSent was missed during attach.
-    // Explicit browser-cache hits are excluded.
-    if (!wasCached) {
-      const receivedBytes = Number(params.encodedDataLength) || 0;
-      state.bytes += receivedBytes;
-      void saveSessionStats();
-      void updateTabBadge(tabId);
+    if (!entry.fromCache) {
+      const finalBytes = Number(params.encodedDataLength) || 0;
+      // Prefer the CDP final total; use accumulated dataReceived events as fallback.
+      addTransferredBytes(tabId, finalBytes > 0 ? finalBytes : entry.encodedBytes);
     }
     return;
   }
 
   if (method === "Network.loadingFailed") {
-    const cachedIds = cachedRequestIdsByTab.get(tabId);
-    if (cachedIds) cachedIds.delete(params.requestId);
+    const entry = requests.get(requestId);
+    requests.delete(requestId);
+    // Preserve bytes already transferred before an interrupted request.
+    if (entry && !entry.fromCache) addTransferredBytes(tabId, entry.encodedBytes);
   }
 });
 
 chrome.debugger.onDetach.addListener((source, reason) => {
   const tabId = source.tabId;
   if (tabId == null) return;
-
   attachedTabs.delete(tabId);
-  cachedRequestIdsByTab.delete(tabId);
-
-  console.info(
-    `Site Size: debugger detached from tab ${tabId} (${reason}).`
-  );
+  requestDataByTab.delete(tabId);
+  console.info(`Site Size: debugger detached from tab ${tabId} (${reason}).`);
 });
 
 chrome.runtime.onInstalled.addListener(() => {
   initialization = restoreSessionStats().then(initializeExistingTabs);
 });
-
 chrome.runtime.onStartup.addListener(() => {
   initialization = restoreSessionStats().then(initializeExistingTabs);
 });
-
 initialization = restoreSessionStats().then(initializeExistingTabs);
