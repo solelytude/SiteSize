@@ -1,6 +1,7 @@
-const BUILD = "07";
+const BUILD = "08";
 const DEBUGGER_PROTOCOL_VERSION = "1.3";
 const STORAGE_KEY = "siteSizeTabStats";
+const ENABLED_KEY = "siteSizeEnabled";
 
 const tabStats = new Map();
 const attachedTabs = new Set();
@@ -8,6 +9,7 @@ const attachingTabs = new Set();
 const requestDataByTab = new Map();
 
 let activeTabId = null;
+let extensionEnabled = true;
 let initialization = Promise.resolve();
 
 console.info(`Site Size Build ${BUILD}: service worker started.`);
@@ -81,7 +83,7 @@ async function updateTabBadge(tabId) {
     await setBadge(
       tabId,
       formatBadge(state.bytes),
-      `Site Size | Build ${BUILD}\nDownloaded: ${formatBytes(state.bytes)}\nMonitor: ${attachedTabs.has(tabId) ? "Connected" : "Not connected"}\n${state.url}`
+      `${attachedTabs.has(tabId) ? "Connected" : "Disconnected"}\nDownloaded: ${formatBytes(state.bytes)}\n${state.url}`
     );
   } catch (error) {
     console.warn(`Site Size Build ${BUILD}: updateTabBadge failed for tab ${tabId}.`, error);
@@ -90,7 +92,7 @@ async function updateTabBadge(tabId) {
 async function clearTabBadge(tabId) {
   try {
     await chrome.action.setBadgeText({ tabId, text: "" });
-    await chrome.action.setTitle({ tabId, title: `Site Size | Build ${BUILD}` });
+    await chrome.action.setTitle({ tabId, title: "Disconnected" });
   } catch {}
 }
 
@@ -109,6 +111,11 @@ function showDebuggerError(tabId, stage, message) {
 }
 
 function attachDebugger(tabId, url = "") {
+  if (!extensionEnabled) {
+    void updateTabBadge(tabId);
+    return;
+  }
+
   if (url && !isTrackableUrl(url)) {
     console.debug(`Site Size Build ${BUILD}: skipping debugger for unsupported URL on tab ${tabId}: ${url}`);
     void clearTabBadge(tabId);
@@ -144,6 +151,10 @@ function attachDebugger(tabId, url = "") {
     }
 
     attachedTabs.add(tabId);
+    if (!extensionEnabled) {
+      detachDebugger(tabId);
+      return;
+    }
     requestDataByTab.set(tabId, new Map());
     console.info(`Site Size Build ${BUILD}: debugger.attach callback succeeded for tab ${tabId}.`);
 
@@ -182,6 +193,17 @@ function detachDebugger(tabId) {
   });
 }
 
+async function restoreExtensionState() {
+  try {
+    const stored = await chrome.storage.local.get(ENABLED_KEY);
+    extensionEnabled = stored[ENABLED_KEY] !== false;
+    console.info(`Site Size Build ${BUILD}: extension ${extensionEnabled ? "enabled" : "disabled"}.`);
+  } catch (error) {
+    console.warn(`Site Size Build ${BUILD}: could not restore enabled state; defaulting to enabled.`, error);
+    extensionEnabled = true;
+  }
+}
+
 async function initializeExistingTabs() {
   console.info(`Site Size Build ${BUILD}: initializing open tabs once.`);
   const tabs = await chrome.tabs.query({});
@@ -195,8 +217,8 @@ async function initializeExistingTabs() {
     if (tab.active) activeTabId = tab.id;
 
     if (isTrackableUrl(tab.url)) {
+      if (extensionEnabled) attachDebugger(tab.id, tab.url);
       await updateTabBadge(tab.id);
-      attachDebugger(tab.id, tab.url);
     } else {
       await clearTabBadge(tab.id);
     }
@@ -224,7 +246,7 @@ chrome.webNavigation.onBeforeNavigate.addListener(details => {
 
   void initialization.then(() => {
     resetTabCounter(details.tabId, details.url || "");
-    if (isTrackableUrl(details.url)) attachDebugger(details.tabId, details.url);
+    if (extensionEnabled && isTrackableUrl(details.url)) attachDebugger(details.tabId, details.url);
     else void clearTabBadge(details.tabId);
   });
 });
@@ -242,7 +264,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
 
   // Fallback attachment for tabs where the webNavigation event was missed.
   if (changeInfo.status === "loading" || changeInfo.status === "complete") {
-    if (isTrackableUrl(currentUrl)) attachDebugger(tabId, currentUrl);
+    if (extensionEnabled && isTrackableUrl(currentUrl)) attachDebugger(tabId, currentUrl);
     else if (currentUrl) void clearTabBadge(tabId);
   }
 
@@ -263,7 +285,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
     const tab = await chrome.tabs.get(tabId);
     if (isTrackableUrl(tab.url)) {
       if (tabStats.has(tabId)) await updateTabBadge(tabId);
-      attachDebugger(tabId, tab.url);
+      if (extensionEnabled) attachDebugger(tabId, tab.url);
     } else {
       await clearTabBadge(tabId);
     }
@@ -381,4 +403,48 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 // Exactly one initialization per service-worker instance.
-initialization = restoreSessionStats().then(initializeExistingTabs);
+async function setExtensionEnabled(enabled) {
+  extensionEnabled = enabled;
+  await chrome.storage.local.set({ [ENABLED_KEY]: enabled });
+  const tabs = await chrome.tabs.query({});
+
+  if (!enabled) {
+    for (const tab of tabs) {
+      if (tab.id == null) continue;
+      detachDebugger(tab.id);
+      await updateTabBadge(tab.id);
+    }
+    console.info(`Site Size Build ${BUILD}: extension switched OFF.`);
+    return;
+  }
+
+  for (const tab of tabs) {
+    if (tab.id == null || !isTrackableUrl(tab.url)) continue;
+    if (!tabStats.has(tab.id)) tabStats.set(tab.id, createTabState(tab.url || ""));
+    attachDebugger(tab.id, tab.url);
+    await updateTabBadge(tab.id);
+  }
+  console.info(`Site Size Build ${BUILD}: extension switched ON.`);
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || message.type !== "SITE_SIZE_SET_ENABLED") return;
+  void initialization.then(async () => {
+    try {
+      await setExtensionEnabled(message.enabled === true);
+      sendResponse({ enabled: extensionEnabled });
+    } catch (error) {
+      console.error(`Site Size Build ${BUILD}: failed to change enabled state.`, error);
+      sendResponse({ enabled: extensionEnabled, error: String(error) });
+    }
+  });
+  return true;
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || message.type !== "SITE_SIZE_GET_STATE") return;
+  void initialization.then(() => sendResponse({ enabled: extensionEnabled }));
+  return true;
+});
+
+initialization = restoreSessionStats().then(restoreExtensionState).then(initializeExistingTabs);
