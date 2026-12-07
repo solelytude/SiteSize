@@ -1,4 +1,4 @@
-const BUILD = "05";
+const BUILD = "06";
 const DEBUGGER_PROTOCOL_VERSION = "1.3";
 const STORAGE_KEY = "siteSizeTabStats";
 
@@ -29,11 +29,10 @@ function formatBytes(bytes) {
 
 function formatBadge(bytes) {
   if (bytes < 1024) return `${Math.floor(bytes)}B`;
-  if (bytes < 1024 ** 2) return `${(bytes / 1024).toFixed(1)}K`;
+  if (bytes < 1024 ** 2) return `${Math.floor(bytes / 1024)}K`;
   if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)}M`;
   return `${(bytes / 1024 ** 3).toFixed(1)}G`;
 }
-
 async function saveSessionStats() {
   const serialized = {};
   for (const [tabId, state] of tabStats) serialized[String(tabId)] = state;
@@ -73,16 +72,19 @@ async function setBadge(tabId, text, title) {
 }
 
 async function updateTabBadge(tabId) {
-  const state = tabStats.get(tabId);
-  if (!state) return;
+  try {
+    const state = tabStats.get(tabId);
+    if (!state) return;
 
-  await setBadge(
-    tabId,
-    formatBadge(state.bytes),
-    `Site Size | Build ${BUILD}\nDownloaded: ${formatBytes(state.bytes)}\nMonitor: ${attachedTabs.has(tabId) ? "Connected" : "Not connected"}\n${state.url}`
-  );
+    await setBadge(
+      tabId,
+      formatBadge(state.bytes),
+      `Site Size | Build ${BUILD}\nDownloaded: ${formatBytes(state.bytes)}\nMonitor: ${attachedTabs.has(tabId) ? "Connected" : "Not connected"}\n${state.url}`
+    );
+  } catch (error) {
+    console.warn(`Site Size Build ${BUILD}: updateTabBadge failed for tab ${tabId}.`, error);
+  }
 }
-
 async function clearTabBadge(tabId) {
   try {
     await chrome.action.setBadgeText({ tabId, text: "" });
@@ -94,7 +96,9 @@ function resetTabCounter(tabId, url = "") {
   tabStats.set(tabId, createTabState(url));
   requestDataByTab.set(tabId, new Map());
   void saveSessionStats();
-  void updateTabBadge(tabId);
+  void updateTabBadge(tabId).catch(error => {
+    console.warn(`Site Size Build ${BUILD}: badge refresh rejected for tab ${tabId}.`, error);
+  });
 }
 
 function showDebuggerError(tabId, stage, message) {
