@@ -1,4 +1,4 @@
-const BUILD = "08";
+const BUILD = "09";
 const DEBUGGER_PROTOCOL_VERSION = "1.3";
 const STORAGE_KEY = "siteSizeTabStats";
 const ENABLED_KEY = "siteSizeEnabled";
@@ -6,6 +6,8 @@ const ENABLED_KEY = "siteSizeEnabled";
 const tabStats = new Map();
 const attachedTabs = new Set();
 const attachingTabs = new Set();
+const reconnectTimers = new Map();
+const reconnectAttempts = new Map();
 const requestDataByTab = new Map();
 
 let activeTabId = null;
@@ -110,6 +112,38 @@ function showDebuggerError(tabId, stage, message) {
   void setBadge(tabId, "ERR", `Site Size | Build ${BUILD}\n${stage} failed: ${message}`);
 }
 
+
+function scheduleDebuggerReconnect(tabId) {
+  if (!extensionEnabled || reconnectTimers.has(tabId)) return;
+
+  const attempts = (reconnectAttempts.get(tabId) || 0) + 1;
+  reconnectAttempts.set(tabId, attempts);
+
+  if (attempts > 2) {
+    reconnectAttempts.delete(tabId);
+    console.warn(`Site Size Build ${BUILD}: reconnect limit reached for tab ${tabId}; waiting for the next tab event.`);
+    return;
+  }
+
+  const timer = setTimeout(async () => {
+    reconnectTimers.delete(tabId);
+
+    if (!extensionEnabled || attachedTabs.has(tabId) || attachingTabs.has(tabId)) return;
+
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (!isTrackableUrl(tab.url)) return;
+
+      console.info(`Site Size Build ${BUILD}: retrying debugger connection for tab ${tabId} (attempt ${attempts}/2).`);
+      attachDebugger(tabId, tab.url);
+    } catch {
+      console.debug(`Site Size Build ${BUILD}: tab ${tabId} is no longer available; reconnect skipped.`);
+    }
+  }, 300);
+
+  reconnectTimers.set(tabId, timer);
+}
+
 function attachDebugger(tabId, url = "") {
   if (!extensionEnabled) {
     void updateTabBadge(tabId);
@@ -171,10 +205,21 @@ function attachDebugger(tabId, url = "") {
         }
 
         if (networkError) {
-          showDebuggerError(tabId, "Network.enable", networkError.message);
+          const message = networkError.message || String(networkError);
+          if (/Detached while handling command|Debugger is not attached|Target closed/i.test(message)) {
+            attachedTabs.delete(tabId);
+            attachingTabs.delete(tabId);
+            requestDataByTab.delete(tabId);
+            console.warn(`Site Size Build ${BUILD}: debugger disconnected during Network.enable on tab ${tabId}; scheduling a reconnect.`);
+            scheduleDebuggerReconnect(tabId);
+            return;
+          }
+
+          showDebuggerError(tabId, "Network.enable", message);
           return;
         }
 
+        reconnectAttempts.delete(tabId);
         console.info(`Site Size Build ${BUILD}: Network.enable callback succeeded for tab ${tabId}.`);
         void updateTabBadge(tabId);
       }
@@ -183,6 +228,11 @@ function attachDebugger(tabId, url = "") {
 }
 
 function detachDebugger(tabId) {
+  const reconnectTimer = reconnectTimers.get(tabId);
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimers.delete(tabId);
+  reconnectAttempts.delete(tabId);
+
   if (!attachedTabs.has(tabId)) {
     attachingTabs.delete(tabId);
     requestDataByTab.delete(tabId);
@@ -303,6 +353,10 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 chrome.tabs.onRemoved.addListener(async tabId => {
   await initialization;
   tabStats.delete(tabId);
+  const reconnectTimer = reconnectTimers.get(tabId);
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  reconnectTimers.delete(tabId);
+  reconnectAttempts.delete(tabId);
   detachDebugger(tabId);
   await saveSessionStats();
   if (activeTabId === tabId) activeTabId = null;
