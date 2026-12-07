@@ -165,6 +165,11 @@ function attachDebugger(tabId, url = "") {
       () => {
         const networkError = chrome.runtime.lastError;
 
+        if (!extensionEnabled) {
+          detachDebugger(tabId);
+          return;
+        }
+
         if (networkError) {
           showDebuggerError(tabId, "Network.enable", networkError.message);
           return;
@@ -190,6 +195,7 @@ function detachDebugger(tabId) {
     attachedTabs.delete(tabId);
     attachingTabs.delete(tabId);
     requestDataByTab.delete(tabId);
+    void updateTabBadge(tabId);
   });
 }
 
@@ -265,7 +271,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   // Fallback attachment for tabs where the webNavigation event was missed.
   if (changeInfo.status === "loading" || changeInfo.status === "complete") {
     if (extensionEnabled && isTrackableUrl(currentUrl)) attachDebugger(tabId, currentUrl);
-    else if (currentUrl) void clearTabBadge(tabId);
+    else if (currentUrl && !isTrackableUrl(currentUrl)) void clearTabBadge(tabId);
   }
 
   if (changeInfo.status === "complete") {
@@ -319,7 +325,7 @@ function addTransferredBytes(tabId, bytes, source) {
 
 chrome.debugger.onEvent.addListener((source, method, params = {}) => {
   const tabId = source.tabId;
-  if (tabId == null || !tabStats.has(tabId)) return;
+  if (!extensionEnabled || tabId == null || !tabStats.has(tabId)) return;
 
   if (method.startsWith("Network.")) {
     console.debug(`Site Size Build ${BUILD}: CDP ${method} on tab ${tabId}.`);
