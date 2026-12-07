@@ -1,4 +1,4 @@
-const BUILD = "04";
+const BUILD = "05";
 const DEBUGGER_PROTOCOL_VERSION = "1.3";
 const STORAGE_KEY = "siteSizeTabStats";
 
@@ -11,6 +11,10 @@ let activeTabId = null;
 let initialization = Promise.resolve();
 
 console.info(`Site Size Build ${BUILD}: service worker started.`);
+
+function isTrackableUrl(url) {
+  return typeof url === "string" && /^https?:\\/\\//i.test(url);
+}
 
 function createTabState(url = "", bytes = 0, startedAt = Date.now()) {
   return { url, bytes, startedAt };
@@ -98,7 +102,13 @@ function showDebuggerError(tabId, stage, message) {
   void setBadge(tabId, "ERR", `Site Size | Build ${BUILD}\n${stage} failed: ${message}`);
 }
 
-function attachDebugger(tabId) {
+function attachDebugger(tabId, url = "") {
+  if (url && !isTrackableUrl(url)) {
+    console.debug(`Site Size Build ${BUILD}: skipping debugger for unsupported URL on tab ${tabId}: ${url}`);
+    void clearTabBadge(tabId);
+    return;
+  }
+
   if (attachedTabs.has(tabId)) {
     console.debug(`Site Size Build ${BUILD}: debugger already connected to tab ${tabId}.`);
     return;
@@ -117,6 +127,12 @@ function attachDebugger(tabId) {
     attachingTabs.delete(tabId);
 
     if (attachError) {
+      // Restricted browser pages are expected and are not monitoring failures.
+      if (/Cannot access a chrome:\/\//i.test(attachError.message || "")) {
+        console.debug(`Site Size Build ${BUILD}: debugger unavailable for browser-internal tab ${tabId}.`);
+        void clearTabBadge(tabId);
+        return;
+      }
       showDebuggerError(tabId, "debugger.attach", attachError.message);
       return;
     }
@@ -172,9 +188,9 @@ async function initializeExistingTabs() {
 
     if (tab.active) activeTabId = tab.id;
 
-    if (tab.url && /^https?:\/\//i.test(tab.url)) {
+    if (isTrackableUrl(tab.url)) {
       await updateTabBadge(tab.id);
-      attachDebugger(tab.id);
+      attachDebugger(tab.id, tab.url);
     } else {
       await clearTabBadge(tab.id);
     }
@@ -194,16 +210,23 @@ chrome.tabs.onCreated.addListener(tab => {
   resetTabCounter(tab.id, tab.pendingUrl || tab.url || "");
 });
 
+// This fires before the main-frame navigation starts loading its resources.
+// Reset here, rather than in tabs.onUpdated(status=loading), to avoid clearing
+// request bookkeeping after some of the new page's network events have arrived.
+chrome.webNavigation.onBeforeNavigate.addListener(details => {
+  if (details.frameId !== 0 || details.tabId < 0) return;
+
+  void initialization.then(() => {
+    resetTabCounter(details.tabId, details.url || "");
+    if (isTrackableUrl(details.url)) attachDebugger(details.tabId, details.url);
+    else void clearTabBadge(details.tabId);
+  });
+});
+
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   await initialization;
 
-  if (changeInfo.status === "loading") {
-    console.info(`Site Size Build ${BUILD}: tab ${tabId} navigation started.`);
-    resetTabCounter(tabId, changeInfo.url || tab.url || "");
-    attachDebugger(tabId);
-    return;
-  }
-
+  const currentUrl = changeInfo.url || tab.url || "";
   if (changeInfo.url) {
     const state = tabStats.get(tabId) || createTabState();
     state.url = changeInfo.url;
@@ -211,12 +234,17 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     void saveSessionStats();
   }
 
+  // Fallback attachment for tabs where the webNavigation event was missed.
+  if (changeInfo.status === "loading" || changeInfo.status === "complete") {
+    if (isTrackableUrl(currentUrl)) attachDebugger(tabId, currentUrl);
+    else if (currentUrl) void clearTabBadge(tabId);
+  }
+
   if (changeInfo.status === "complete") {
-    const state = tabStats.get(tabId) || createTabState(tab.url || "");
-    state.url = tab.url || state.url;
+    const state = tabStats.get(tabId) || createTabState(currentUrl);
+    state.url = currentUrl || state.url;
     tabStats.set(tabId, state);
     await updateTabBadge(tabId);
-    attachDebugger(tabId);
     void saveSessionStats();
   }
 });
@@ -225,10 +253,17 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
   await initialization;
   activeTabId = tabId;
 
-  if (tabStats.has(tabId)) await updateTabBadge(tabId);
-  else await clearTabBadge(tabId);
-
-  attachDebugger(tabId);
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    if (isTrackableUrl(tab.url)) {
+      if (tabStats.has(tabId)) await updateTabBadge(tabId);
+      attachDebugger(tabId, tab.url);
+    } else {
+      await clearTabBadge(tabId);
+    }
+  } catch {
+    await clearTabBadge(tabId);
+  }
 });
 
 chrome.tabs.onRemoved.addListener(async tabId => {
@@ -269,9 +304,14 @@ chrome.debugger.onEvent.addListener((source, method, params = {}) => {
     if (params.redirectResponse) {
       const previous = requests.get(requestId);
       const redirectBytes = Number(params.redirectResponse.encodedDataLength) || 0;
-      if (!previous?.fromCache) addTransferredBytes(tabId, redirectBytes, "redirect");
+      const redirectFromCache = params.redirectResponse.fromDiskCache || params.redirectResponse.fromPrefetchCache;
+      if (!previous?.fromCache && !redirectFromCache) {
+        addTransferredBytes(tabId, redirectBytes, "redirect");
+      }
     }
-    if (!requests.has(requestId)) requests.set(requestId, { encodedBytes: 0, fromCache: false });
+
+    // A redirect reuses the requestId. Start fresh accounting for its next hop.
+    requests.set(requestId, { encodedBytes: 0, fromCache: false });
     return;
   }
 
