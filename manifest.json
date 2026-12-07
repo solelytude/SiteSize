@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Site Size",
-  "version": "0.1.4",
-  "description": "Build 06 | Site Size downloaded-data counter (per tab).",
+  "version": "0.1.5",
+  "description": "Build 07 | Site Size downloaded-data counter (per tab).",
   "permissions": [
     "debugger",
     "tabs",
@@ -13,6 +13,13 @@
     "service_worker": "service-worker.js"
   },
   "action": {
-    "default_title": "Site Size"
+    "default_title": "Site Size",
+    "default_icon": "icon.png"
+  },
+  "icons": {
+    "16": "icon.png",
+    "32": "icon.png",
+    "48": "icon.png",
+    "128": "icon.png"
   }
 }
