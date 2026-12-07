@@ -1,0 +1,17 @@
+{
+  "manifest_version": 3,
+  "name": "Site Size",
+  "version": "0.1.0",
+  "description": "Shows downloaded response data independently for each tab.",
+  "permissions": [
+    "debugger",
+    "tabs",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "service-worker.js"
+  },
+  "action": {
+    "default_title": "Site Size"
+  }
+}
