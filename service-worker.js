@@ -1,4 +1,4 @@
-const BUILD = "06";
+const BUILD = "07";
 const DEBUGGER_PROTOCOL_VERSION = "1.3";
 const STORAGE_KEY = "siteSizeTabStats";
 
@@ -28,12 +28,12 @@ function formatBytes(bytes) {
 }
 
 function formatBadge(bytes) {
-  if (bytes < 1024) return `${Math.floor(bytes)}B`;
-  if (bytes < 1024 ** 2) return `${Math.floor(bytes / 1024)}K`;
-  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)}M`;
-  return `${(bytes / 1024 ** 3).toFixed(1)}G`;
-}
-async function saveSessionStats() {
+  if (bytes < 1024) return `${(bytes / 1024).toFixed(1)}K`;
+  if (bytes < 1023 * 1024) return `${Math.floor(bytes / 1024)}K`;
+
+  const megabytes = Number((bytes / 1024 ** 2).toFixed(1));
+  return `${megabytes}M`;
+}async function saveSessionStats() {
   const serialized = {};
   for (const [tabId, state] of tabStats) serialized[String(tabId)] = state;
 
