@@ -1,3 +1,4 @@
+const BUILD = "03";
 const DEBUGGER_PROTOCOL_VERSION = "1.3";
 const STORAGE_KEY = "siteSizeTabStats";
 
@@ -7,6 +8,8 @@ const requestDataByTab = new Map();
 
 let activeTabId = null;
 let initialization = Promise.resolve();
+
+console.info(`Site Size Build ${BUILD}: service worker started.`);
 
 function createTabState(url = "", bytes = 0, startedAt = Date.now()) {
   return { url, bytes, startedAt };
@@ -33,7 +36,7 @@ async function saveSessionStats() {
   try {
     await chrome.storage.session.set({ [STORAGE_KEY]: serialized });
   } catch (error) {
-    console.warn("Site Size: session counter save failed.", error);
+    console.error(`Site Size Build ${BUILD}: failed to save session counters.`, error);
   }
 }
 
@@ -47,32 +50,37 @@ async function restoreSessionStats() {
         Number(state.startedAt) || Date.now()
       ));
     }
+    console.info(`Site Size Build ${BUILD}: restored ${tabStats.size} tab counter(s).`);
   } catch (error) {
-    console.warn("Site Size: session counter restore failed.", error);
+    console.error(`Site Size Build ${BUILD}: failed to restore session counters.`, error);
+  }
+}
+
+async function setBadge(tabId, text, title) {
+  try {
+    await chrome.action.setBadgeBackgroundColor({ tabId, color: "#287A45" });
+    await chrome.action.setBadgeTextColor({ tabId, color: "#FFFFFF" });
+    await chrome.action.setBadgeText({ tabId, text });
+    if (title) await chrome.action.setTitle({ tabId, title });
+  } catch (error) {
+    console.warn(`Site Size Build ${BUILD}: badge update failed for tab ${tabId}.`, error);
   }
 }
 
 async function updateTabBadge(tabId) {
   const state = tabStats.get(tabId);
   if (!state) return;
-
-  try {
-    await chrome.action.setBadgeBackgroundColor({ tabId, color: "#287A45" });
-    await chrome.action.setBadgeTextColor({ tabId, color: "#FFFFFF" });
-    await chrome.action.setBadgeText({ tabId, text: formatBadge(state.bytes) });
-    await chrome.action.setTitle({
-      tabId,
-      title: `Site Size\nDownloaded: ${formatBytes(state.bytes)}\n${state.url}`
-    });
-  } catch (error) {
-    console.warn("Site Size: badge update failed.", error);
-  }
+  await setBadge(
+    tabId,
+    formatBadge(state.bytes),
+    `Site Size | Build ${BUILD}\nDownloaded: ${formatBytes(state.bytes)}\nMonitor: ${attachedTabs.has(tabId) ? "Connected" : "Not connected"}\n${state.url}`
+  );
 }
 
 async function clearTabBadge(tabId) {
   try {
     await chrome.action.setBadgeText({ tabId, text: "" });
-    await chrome.action.setTitle({ tabId, title: "Site Size" });
+    await chrome.action.setTitle({ tabId, title: `Site Size | Build ${BUILD}` });
   } catch {}
 }
 
@@ -84,8 +92,12 @@ function resetTabCounter(tabId, url = "") {
 }
 
 async function attachDebugger(tabId) {
-  if (attachedTabs.has(tabId)) return;
+  if (attachedTabs.has(tabId)) {
+    console.debug(`Site Size Build ${BUILD}: debugger already attached to tab ${tabId}.`);
+    return;
+  }
 
+  console.info(`Site Size Build ${BUILD}: attempting debugger attach to tab ${tabId}.`);
   try {
     await chrome.debugger.attach({ tabId }, DEBUGGER_PROTOCOL_VERSION);
     attachedTabs.add(tabId);
@@ -95,9 +107,16 @@ async function attachDebugger(tabId) {
       maxTotalBufferSize: 10000000,
       maxResourceBufferSize: 1000000
     });
-    console.info(`Site Size: Network domain enabled for tab ${tabId}.`);
+
+    console.info(`Site Size Build ${BUILD}: debugger attached and Network enabled for tab ${tabId}.`);
+    await updateTabBadge(tabId);
   } catch (error) {
-    console.warn(`Site Size: debugger setup failed for tab ${tabId}:`, error);
+    console.error(`Site Size Build ${BUILD}: debugger attach/Network.enable failed for tab ${tabId}.`, error);
+    await setBadge(
+      tabId,
+      "ERR",
+      `Site Size | Build ${BUILD}\nMonitoring failed: ${error.message}`
+    );
   }
 }
 
@@ -105,13 +124,16 @@ async function detachDebugger(tabId) {
   if (attachedTabs.has(tabId)) {
     try {
       await chrome.debugger.detach({ tabId });
-    } catch {}
+    } catch (error) {
+      console.warn(`Site Size Build ${BUILD}: detach failed for tab ${tabId}.`, error);
+    }
   }
   attachedTabs.delete(tabId);
   requestDataByTab.delete(tabId);
 }
 
 async function initializeExistingTabs() {
+  console.info(`Site Size Build ${BUILD}: initializing open tabs.`);
   const tabs = await chrome.tabs.query({});
   for (const tab of tabs) {
     if (tab.id == null) continue;
@@ -129,6 +151,7 @@ async function initializeExistingTabs() {
     }
   }
   await saveSessionStats();
+  console.info(`Site Size Build ${BUILD}: initialization complete.`);
 }
 
 chrome.action.setBadgeBackgroundColor({ color: "#287A45" });
@@ -136,13 +159,17 @@ chrome.action.setBadgeTextColor({ color: "#FFFFFF" });
 chrome.action.setBadgeText({ text: "0B" });
 
 chrome.tabs.onCreated.addListener(tab => {
-  if (tab.id != null) resetTabCounter(tab.id, tab.pendingUrl || tab.url || "");
+  if (tab.id != null) {
+    console.info(`Site Size Build ${BUILD}: tab created ${tab.id}.`);
+    resetTabCounter(tab.id, tab.pendingUrl || tab.url || "");
+  }
 });
 
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   await initialization;
 
   if (changeInfo.status === "loading") {
+    console.info(`Site Size Build ${BUILD}: tab ${tabId} navigation started.`);
     resetTabCounter(tabId, changeInfo.url || tab.url || "");
     await attachDebugger(tabId);
     return;
@@ -186,27 +213,31 @@ function getRequestMap(tabId) {
   return requestDataByTab.get(tabId);
 }
 
-function addTransferredBytes(tabId, bytes) {
+function addTransferredBytes(tabId, bytes, source) {
   const state = tabStats.get(tabId);
   if (!state || !Number.isFinite(bytes) || bytes <= 0) return;
   state.bytes += bytes;
+  console.info(`Site Size Build ${BUILD}: tab ${tabId} +${bytes} bytes (${source}); total ${state.bytes}.`);
   void saveSessionStats();
   void updateTabBadge(tabId);
 }
 
-chrome.debugger.onEvent.addListener((source, method, params) => {
+chrome.debugger.onEvent.addListener((source, method, params = {}) => {
   const tabId = source.tabId;
   if (tabId == null || !tabStats.has(tabId)) return;
+
+  if (method.startsWith("Network.")) {
+    console.debug(`Site Size Build ${BUILD}: CDP event ${method} on tab ${tabId}.`);
+  }
 
   const requests = getRequestMap(tabId);
   const requestId = params.requestId;
 
   if (method === "Network.requestWillBeSent") {
-    // A redirect response is delivered as part of the next requestWillBeSent.
     if (params.redirectResponse) {
       const previous = requests.get(requestId);
       const redirectBytes = Number(params.redirectResponse.encodedDataLength) || 0;
-      if (!previous?.fromCache) addTransferredBytes(tabId, redirectBytes);
+      if (!previous?.fromCache) addTransferredBytes(tabId, redirectBytes, "redirect");
     }
     if (!requests.has(requestId)) requests.set(requestId, { encodedBytes: 0, fromCache: false });
     return;
@@ -237,11 +268,9 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method === "Network.loadingFinished") {
     const entry = requests.get(requestId) || { encodedBytes: 0, fromCache: false };
     requests.delete(requestId);
-
     if (!entry.fromCache) {
       const finalBytes = Number(params.encodedDataLength) || 0;
-      // Prefer the CDP final total; use accumulated dataReceived events as fallback.
-      addTransferredBytes(tabId, finalBytes > 0 ? finalBytes : entry.encodedBytes);
+      addTransferredBytes(tabId, finalBytes > 0 ? finalBytes : entry.encodedBytes, "loadingFinished");
     }
     return;
   }
@@ -249,8 +278,7 @@ chrome.debugger.onEvent.addListener((source, method, params) => {
   if (method === "Network.loadingFailed") {
     const entry = requests.get(requestId);
     requests.delete(requestId);
-    // Preserve bytes already transferred before an interrupted request.
-    if (entry && !entry.fromCache) addTransferredBytes(tabId, entry.encodedBytes);
+    if (entry && !entry.fromCache) addTransferredBytes(tabId, entry.encodedBytes, "loadingFailed");
   }
 });
 
@@ -259,13 +287,15 @@ chrome.debugger.onDetach.addListener((source, reason) => {
   if (tabId == null) return;
   attachedTabs.delete(tabId);
   requestDataByTab.delete(tabId);
-  console.info(`Site Size: debugger detached from tab ${tabId} (${reason}).`);
+  console.warn(`Site Size Build ${BUILD}: debugger detached from tab ${tabId}; reason: ${reason}.`);
 });
 
-chrome.runtime.onInstalled.addListener(() => {
+chrome.runtime.onInstalled.addListener(details => {
+  console.info(`Site Size Build ${BUILD}: onInstalled (${details.reason}).`);
   initialization = restoreSessionStats().then(initializeExistingTabs);
 });
 chrome.runtime.onStartup.addListener(() => {
+  console.info(`Site Size Build ${BUILD}: browser startup.`);
   initialization = restoreSessionStats().then(initializeExistingTabs);
 });
 initialization = restoreSessionStats().then(initializeExistingTabs);
