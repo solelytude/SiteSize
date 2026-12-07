@@ -1,37 +1,42 @@
-# Site Size
+# Site Size — No Debugger (Experimental)
 
-Chrome extension (Manifest V3) for measuring downloaded response data independently in each browser tab.
+A separate experimental Manifest V3 build of Site Size. This branch does not use the Chrome Debugger API and should not trigger Chrome's "debugging this browser" notification.
 
 ## Install
 
 1. Open `chrome://extensions`.
 2. Enable **Developer mode**.
 3. Select **Load unpacked**.
-4. Choose the repository folder containing `manifest.json`.
+4. Choose this branch's repository folder containing `manifest.json`.
 
-## Current prototype
+## Behavior
 
 - Separate counter for every tab.
 - The toolbar badge follows the active tab.
 - A top-level page navigation resets only that tab's counter.
-- Cross-origin page resources are counted when they are visible to the tab's Chrome DevTools Protocol Network domain.
-- Session totals are stored in `chrome.storage.session`, so they can survive a Manifest V3 service-worker restart during the same browser session.
-- Requests reported through `Network.requestServedFromCache` are excluded.
+- Cross-origin HTTP/HTTPS responses are observed through `chrome.webRequest`.
+- The On/Off popup is retained. Turning the extension off pauses counting but preserves current tab totals.
+- Session totals are stored in `chrome.storage.session`.
 
-## Measurement notes
+## Experimental measurement method and limitations
 
-The extension uses Chrome DevTools Protocol's `Network.loadingFinished.encodedDataLength`. This is a useful encoded-response-size metric, but it is not an exact measurement of bytes consumed at the network interface. It does not include all DNS, TLS, TCP/IP, retransmission, and other transport overhead.
+This build does **not** use `chrome.debugger`. It adds the numeric `Content-Length` response header for completed HTTP(S) requests (and redirect responses), excluding responses Chrome reports as coming from cache.
 
-Chrome may display a debugging notification while the extension is attached to a tab. Restricted Chrome pages cannot be measured, and attachment can fail when another debugger (including DevTools) already owns the tab.
+This is deliberately a lower-fidelity estimate than the Debugger build:
 
-This initial implementation is not yet a definitive internet-usage meter. Initial navigation requests may begin before the debugger has attached. Redirects, service-worker-controlled responses, out-of-process frames/workers, cache edge cases, and debugger reattachment require additional validation.
+- Responses without a usable `Content-Length` header are not counted. This commonly affects chunked or dynamically-delimited responses.
+- The header may describe the encoded representation size, but it is not guaranteed to match the exact bytes transferred in every protocol/server configuration.
+- Cache behavior and service-worker-generated responses may differ from the Debugger build.
+- The value is not physical network-interface usage and excludes DNS, TLS, TCP/IP, retransmissions, and other transport overhead.
+- Requests from browser-internal pages and requests not associated with a normal tab are not included.
 
-## Initial test checklist
+The purpose of this branch is to compare its totals against the Debugger-based `main` branch on the same pages and test conditions. Expect undercounting, especially on sites that use streaming, chunked responses, or omit `Content-Length`.
 
-- [ ] Load the unpacked extension.
-- [ ] Open two HTTP/HTTPS sites in separate tabs and confirm independent totals.
-- [ ] Switch tabs and confirm the badge follows the active tab.
-- [ ] Reload one tab and confirm only that tab resets.
-- [ ] Compare the result with Chrome DevTools Network.
-- [ ] Test cached reloads and pages with cross-origin resources.
-- [ ] Test behavior while DevTools is open.
+## Suggested comparison
+
+1. Load this branch as an unpacked extension in a separate Chrome profile, or disable the main-branch extension while testing.
+2. Use the same site, same navigation, same scroll actions, and same cache state for each run.
+3. Compare the final badge value from this build with the Debugger-based build and Chrome DevTools Network's **Transferred** column.
+4. Repeat each test more than once, noting that dynamic pages can change their requests between runs.
+
+This is an experimental comparison build, not a replacement for the Debugger-based main branch.
