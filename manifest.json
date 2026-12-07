@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "Site Size",
-  "version": "0.1.1",
-  "description": "Build 03 | Site Size downloaded-data counter (per tab).",
+  "version": "0.1.2",
+  "description": "Build 04 | Site Size downloaded-data counter (per tab).",
   "permissions": [
     "debugger",
     "tabs",
