@@ -33,7 +33,9 @@ function formatBadge(bytes) {
 
   const megabytes = Number((bytes / 1024 ** 2).toFixed(1));
   return `${megabytes}M`;
-}async function saveSessionStats() {
+}
+
+async function saveSessionStats() {
   const serialized = {};
   for (const [tabId, state] of tabStats) serialized[String(tabId)] = state;
 
