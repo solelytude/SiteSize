@@ -1,19 +1,22 @@
 {
   "manifest_version": 3,
-  "name": "Site Size",
-  "version": "0.1.7",
-  "description": "Build 09 | Site Size downloaded-data counter (per tab).",
+  "name": "Site Size — No Debugger",
+  "version": "0.1.8",
+  "description": "Build 10 | Experimental response-size counter without the Chrome Debugging banner.",
   "permissions": [
-    "debugger",
     "tabs",
     "storage",
-    "webNavigation"
+    "webNavigation",
+    "webRequest"
+  ],
+  "host_permissions": [
+    "<all_urls>"
   ],
   "background": {
     "service_worker": "service-worker.js"
   },
   "action": {
-    "default_title": "Site Size",
+    "default_title": "Site Size — No Debugger",
     "default_icon": "icon.png",
     "default_popup": "popup.html"
   },
