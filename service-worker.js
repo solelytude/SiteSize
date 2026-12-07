@@ -28,7 +28,7 @@ function formatBytes(bytes) {
 }
 
 function formatBadge(bytes) {
-  if (bytes < 1024) return `${(bytes / 1024).toFixed(1)}K`;
+  if (bytes < 1024) return `${(Math.ceil((bytes / 1024) * 10) / 10).toFixed(1)}K`;
   if (bytes < 1023 * 1024) return `${Math.floor(bytes / 1024)}K`;
 
   const megabytes = Number((bytes / 1024 ** 2).toFixed(1));
