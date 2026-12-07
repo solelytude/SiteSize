@@ -10,7 +10,7 @@ let initialization = Promise.resolve();
 console.info(`Site Size Build ${BUILD}: Resource Timing service worker started.`);
 
 function isTrackableUrl(url) {
-  return typeof url === "string" && /^https?:\\/\\//i.test(url);
+  return typeof url === "string" && /^https?:\/\//i.test(url);
 }
 
 function createTabState(url = "", bytes = 0, startedAt = Date.now()) {
