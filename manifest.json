@@ -1,17 +1,28 @@
 {
   "manifest_version": 3,
-  "name": "Site Size",
-  "version": "0.1.7",
-  "description": "Build 09 | Site Size downloaded-data counter (per tab).",
+  "name": "Site Size — Resource Timing",
+  "version": "0.1.9",
+  "description": "Build 11 | Experimental downloaded-data counter using Resource Timing, without the Chrome Debugging banner.",
   "permissions": [
-    "debugger",
     "tabs",
     "storage",
-    "webNavigation"
+    "webNavigation",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
   ],
   "background": {
     "service_worker": "service-worker.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
   "action": {
     "default_title": "Site Size",
     "default_icon": "icon.png",
